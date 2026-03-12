@@ -60,6 +60,14 @@ main(int argc, char *argv[])
 void
 memdump(char *fmt, char *data)
 {
-  // Your code here.
+  char fmb;
+  while((fmb = *fmt++)){
+    if(fmb == 'i') { printf("%d\n",*(int*)data); data += 4; }
+    else if(fmb == 'p') { printf("%lx\n",*(long*)data); data += 8; }
+    else if(fmb == 'h') { printf("%d\n",*(short*)data); data += 2; }
+    else if(fmb == 'c') { printf("%c\n",*data); data += 1; }
+    else if(fmb == 's') { printf("%s\n",(char*)*(long*)data); data += 8; }
+    else if(fmb == 'S') printf("%s\n",data);
+  }
 
 }
