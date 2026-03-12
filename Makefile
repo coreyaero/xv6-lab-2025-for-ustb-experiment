@@ -199,7 +199,7 @@ UPROGS=\
 	$U/_sixfive\
 
 
-s
+
 
 ifeq ($(LAB),syscall)
 UPROGS += \
