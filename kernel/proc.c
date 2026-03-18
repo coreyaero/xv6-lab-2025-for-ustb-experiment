@@ -169,6 +169,8 @@ freeproc(struct proc *p)
   p->killed = 0;
   p->xstate = 0;
   p->state = UNUSED;
+  p->mask = 0;
+  memset(p->sandboxpath,0,MAXPATH);
 }
 
 // Create a user page table for a given process, with no user memory,
@@ -286,6 +288,8 @@ kfork(void)
   np->cwd = idup(p->cwd);
 
   safestrcpy(np->name, p->name, sizeof(p->name));
+  np->mask = p->mask;
+  safestrcpy(np->sandboxpath,p->sandboxpath,sizeof(p->sandboxpath));
 
   pid = np->pid;
 
