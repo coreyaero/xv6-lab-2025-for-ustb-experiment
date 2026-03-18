@@ -10,7 +10,7 @@
 #include "defs.h"
 
 void freerange(void *pa_start, void *pa_end);
-
+void superfree(void *pa);
 extern char end[]; // first address after kernel.
                    // defined by kernel.ld.
 
@@ -23,12 +23,39 @@ struct {
   struct run *freelist;
 } kmem;
 
+//MODDED
+struct {
+  struct spinlock lock;
+  struct run *freelist;
+} supermem;
+
 void
 kinit()
 {
   initlock(&kmem.lock, "kmem");
-  freerange(end, (void*)PHYSTOP);
+  //MODDED
+  initlock(&supermem.lock, "supermem");
+
+  freerange(end, (void*)SUPERGROUND);
+
+  for(uint64 p = SUPERGROUND; p < PHYSTOP; p += SUPERPGSIZE) superfree((void*)p);
 }
+//MODDED
+void
+superfree(void* pa){
+  struct run* r;
+  if(((uint64)pa % SUPERPGSIZE) != 0 || (uint64)pa < SUPERGROUND || (uint64)pa >= PHYSTOP)
+    panic("superfree");
+  memset(pa, 1, SUPERPGSIZE);
+
+  r = (struct run*)pa;
+
+  acquire(&supermem.lock);
+  r->next = supermem.freelist;
+  supermem.freelist = r;
+  release(&supermem.lock);
+}
+
 
 void
 freerange(void *pa_start, void *pa_end)
@@ -47,8 +74,8 @@ void
 kfree(void *pa)
 {
   struct run *r;
-
-  if(((uint64)pa % PGSIZE) != 0 || (char*)pa < end || (uint64)pa >= PHYSTOP)
+  //MODDED
+  if(((uint64)pa % PGSIZE) != 0 || (char*)pa < end || (uint64)pa >= SUPERGROUND)
     panic("kfree");
 
   // Fill with junk to catch dangling refs.
@@ -78,5 +105,21 @@ kalloc(void)
 
   if(r)
     memset((char*)r, 5, PGSIZE); // fill with junk
+  return (void*)r;
+}
+
+//MODDED
+void*
+superalloc(void){
+  struct run *r;
+  acquire(&supermem.lock);
+  r = supermem.freelist;
+  if(r)
+    supermem.freelist = r->next;
+  release(&supermem.lock);
+
+  if(r)
+    memset((char*)r, 5, SUPERPGSIZE); 
+  if(r == 0) printf("not enough\n");
   return (void*)r;
 }

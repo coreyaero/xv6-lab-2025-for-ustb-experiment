@@ -366,6 +366,9 @@ typedef uint64 *pagetable_t; // 512 PTEs
 #define SUPERPGROUNDDOWN(sz) (SUPERPGROUNDUP(sz)-SUPERPGSIZE)
 #endif
 
+//MODDED
+#define SUPERGROUND (PHYSTOP - 32 * SUPERPGSIZE)
+
 #define PGROUNDUP(sz)  (((sz)+PGSIZE-1) & ~(PGSIZE-1))
 #define PGROUNDDOWN(a) (((a)) & ~(PGSIZE-1))
 
@@ -392,6 +395,8 @@ typedef uint64 *pagetable_t; // 512 PTEs
 #define PXMASK          0x1FF // 9 bits
 #define PXSHIFT(level)  (PGSHIFT+(9*(level)))
 #define PX(level, va) ((((uint64) (va)) >> PXSHIFT(level)) & PXMASK)
+//MODDED
+#define PVA(level, i) ((uint64)(i) << PXSHIFT(level))
 
 // one beyond the highest possible virtual address.
 // MAXVA is actually one bit less than the max allowed by
