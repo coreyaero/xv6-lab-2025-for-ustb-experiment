@@ -107,3 +107,30 @@ sys_uptime(void)
   release(&tickslock);
   return xticks;
 }
+
+
+//MODDED
+uint64
+sys_sigalarm(void)
+{
+  int ticks;
+  uint64 hdlr;
+  struct proc* p = myproc();
+
+  argint(0, &ticks);
+  argaddr(1, &hdlr);
+  p->ticks = ticks;
+  p->hdlr = hdlr;
+  p->tickcnt = 0;
+  p->isalarming = 0;
+  return 0;
+}
+
+uint64
+sys_sigreturn(void)
+{
+  struct proc* p = myproc();
+  *p->trapframe = *p->trapframe_alarm;
+  p->isalarming = 0;
+  return p->trapframe->a0;
+}

@@ -132,6 +132,17 @@ found:
     return 0;
   }
 
+  //MODDED
+  if((p->trapframe_alarm = (struct trapframe *)kalloc()) == 0){
+    freeproc(p);
+    release(&p->lock);
+    return 0;
+  }
+  p->ticks = 0;
+  p->tickcnt = 0;
+  p->hdlr = 0;
+  p->isalarming = 0;
+
   // An empty user page table.
   p->pagetable = proc_pagetable(p);
   if(p->pagetable == 0){
@@ -158,6 +169,11 @@ freeproc(struct proc *p)
   if(p->trapframe)
     kfree((void*)p->trapframe);
   p->trapframe = 0;
+  //MODDED
+  if(p->trapframe_alarm)
+    kfree((void*)p->trapframe_alarm);
+  p->trapframe_alarm = 0;
+  
   if(p->pagetable)
     proc_freepagetable(p->pagetable, p->sz);
   p->pagetable = 0;

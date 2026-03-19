@@ -81,8 +81,25 @@ usertrap(void)
     kexit(-1);
 
   // give up the CPU if this is a timer interrupt.
-  if(which_dev == 2)
+  if(which_dev == 2){
+    if(p->ticks) {
+      p->tickcnt++;
+      if(p->tickcnt == p->ticks && p->isalarming == 0){
+        p->isalarming = 1;
+        p->tickcnt = 0;
+        *p->trapframe_alarm = *p->trapframe;
+        p->trapframe->epc = p->hdlr;
+      }
+    }
+      
+    
+    //original logic
     yield();
+  }
+
+
+
+    
 
   prepare_return();
 
