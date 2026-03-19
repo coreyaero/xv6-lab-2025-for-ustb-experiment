@@ -65,6 +65,8 @@ sys_sbrk(void)
 uint64
 sys_pause(void)
 {
+  //MODDED
+  backtrace();
   int n;
   uint ticks0;
 
