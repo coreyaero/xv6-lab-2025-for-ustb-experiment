@@ -299,7 +299,7 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
   pte_t *pte;
   uint64 pa, i;
   uint flags;
-  char *mem;
+  //char *mem;
 
   for(i = 0; i < sz; i += PGSIZE){
     if((pte = walk(old, i, 0)) == 0)
@@ -307,20 +307,26 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
     if((*pte & PTE_V) == 0)
       continue;   // physical page hasn't been allocated
     pa = PTE2PA(*pte);
+    //MODDED
+    //the compiler forced me to add brackets
+    if(*pte & PTE_W) *pte = (*pte & ~PTE_W) | PTE_COW;
+
     flags = PTE_FLAGS(*pte);
+    //there is no need to do that
+    /*
     if((mem = kalloc()) == 0)
       goto err;
     memmove(mem, (char*)pa, PGSIZE);
-    if(mappages(new, i, PGSIZE, (uint64)mem, flags) != 0){
-      kfree(mem);
-      goto err;
+    */
+    
+    if(mappages(new, i, PGSIZE, pa, flags) != 0){
+      uvmunmap(new, 0, i / PGSIZE, 1);
+      return -1;
+      
     }
+    krefadd((void*)pa);
   }
   return 0;
-
- err:
-  uvmunmap(new, 0, i / PGSIZE, 1);
-  return -1;
 }
 
 // mark a PTE invalid for user access.
@@ -359,8 +365,15 @@ copyout(pagetable_t pagetable, uint64 dstva, char *src, uint64 len)
 
     pte = walk(pagetable, va0, 0);
     // forbid copyout over read-only user text pages.
-    if((*pte & PTE_W) == 0)
-      return -1;
+    //BUT MODDED
+    if((*pte & PTE_W) == 0){
+      if(*pte & PTE_COW){
+        pa0 = cowfault(pagetable, va0);
+        if(pa0 == 0) return -1;
+      }
+      else return -1;
+    }
+      
       
     n = PGSIZE - (dstva - va0);
     if(n > len)
@@ -470,6 +483,38 @@ vmfault(pagetable_t pagetable, uint64 va, int read)
     return 0;
   }
   return mem;
+}
+
+//MODDDED
+//we can make a func that resembles vmfault
+uint64
+cowfault(pagetable_t pagetable, uint64 va){
+  struct proc *p = myproc();
+  if(va >= p->sz) return 0;
+  va = PGROUNDDOWN(va);
+  pte_t* pte = walk(pagetable, va, 0);
+  //it should be more strict compared with vmfault
+  //because if vmfault our goal is a totally V == 0 page
+  //with no properties
+  if(pte == 0 || (*pte & PTE_V) == 0 || (*pte & PTE_U) == 0) return 0;
+  if((*pte & PTE_COW) == 0) return 0;
+
+  uint64 pa = PTE2PA(*pte);
+  //if dad dead, siblings dead, only i live
+  //ref == 1 ensures that even if i released the lock
+  //it will NEVER be changed by other procs
+  if(krefget((void*)pa) == 1) {
+    *pte = (*pte & ~PTE_COW) | PTE_W;
+    return pa;
+  }
+  //else
+  char* mem = kalloc();
+  if(mem == 0) return 0;
+  memmove(mem, (char*)pa, PGSIZE);
+  uint flags = (PTE_FLAGS(*pte) & ~PTE_COW) | PTE_W;
+  *pte = PA2PTE(mem) | flags;
+  kfree((void*)pa); //it just ref--, not really free
+  return (uint64)mem;
 }
 
 int

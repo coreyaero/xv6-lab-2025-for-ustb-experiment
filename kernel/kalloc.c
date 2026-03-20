@@ -23,10 +23,15 @@ struct {
   struct run *freelist;
 } kmem;
 
+//MODDED
+struct spinlock reflock;
+int refcnt[PHYSTOP / PGSIZE];
+
 void
 kinit()
 {
   initlock(&kmem.lock, "kmem");
+  initlock(&reflock, "rl");
   freerange(end, (void*)PHYSTOP);
 }
 
@@ -50,6 +55,15 @@ kfree(void *pa)
 
   if(((uint64)pa % PGSIZE) != 0 || (char*)pa < end || (uint64)pa >= PHYSTOP)
     panic("kfree");
+
+  //MODDED
+  acquire(&reflock);
+  if(refcnt[PA2RX(pa)]) refcnt[PA2RX(pa)] -= 1;
+  int cnt = refcnt[PA2RX(pa)];
+  release(&reflock);
+  if(cnt) return;
+
+  //original logic
 
   // Fill with junk to catch dangling refs.
   memset(pa, 1, PGSIZE);
@@ -75,8 +89,32 @@ kalloc(void)
   if(r)
     kmem.freelist = r->next;
   release(&kmem.lock);
-
-  if(r)
+  //MODDED
+  if(r){
     memset((char*)r, 5, PGSIZE); // fill with junk
+    acquire(&reflock);
+    refcnt[PA2RX(r)] = 1;
+    release(&reflock);
+  }
+    
   return (void*)r;
+}
+
+//MODDED
+void krefadd(void *pa)
+{
+  acquire(&reflock);
+  //it cannot be zero while forking
+  if(refcnt[PA2RX(pa)] <= 0) panic("Exception code 114514");
+  refcnt[PA2RX(pa)] += 1;
+  release(&reflock);
+}
+
+int krefget(void* pa)
+{
+  int cnt;
+  acquire(&reflock);
+  cnt = refcnt[PA2RX(pa)];
+  release(&reflock);
+  return cnt;
 }

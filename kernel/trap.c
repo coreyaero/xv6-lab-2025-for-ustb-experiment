@@ -68,10 +68,29 @@ usertrap(void)
     syscall();
   } else if((which_dev = devintr()) != 0){
     // ok
-  } else if((r_scause() == 15 || r_scause() == 13) &&
-            vmfault(p->pagetable, r_stval(), (r_scause() == 13)? 1 : 0) != 0) {
-    // page fault on lazily-allocated page
-  } else {
+  } 
+  //MODDED
+  //we should separately deal with scause 15(write) and 13(read)
+  //since 13 can only be caused by lazyalloc
+  else if(r_scause() == 15){
+    //read the stval reg
+    uint64 va = r_stval();
+    if(cowfault(p->pagetable, va) == 0) {
+      if(vmfault(p->pagetable, va, 0) == 0) {
+        printf("usertrap(): unexpected scause 0x%lx pid=%d\n", r_scause(), p->pid);
+        printf("            sepc=0x%lx stval=0x%lx\n", r_sepc(), r_stval());
+        setkilled(p);
+      }
+    }
+  }
+  else if(r_scause() == 13){
+    if(vmfault(p->pagetable, r_stval(), 1) == 0) {
+      printf("usertrap(): unexpected scause 0x%lx pid=%d\n", r_scause(), p->pid);
+      printf("            sepc=0x%lx stval=0x%lx\n", r_sepc(), r_stval());
+      setkilled(p);
+    }
+  }
+  else {
     printf("usertrap(): unexpected scause 0x%lx pid=%d\n", r_scause(), p->pid);
     printf("            sepc=0x%lx stval=0x%lx\n", r_sepc(), r_stval());
     setkilled(p);
