@@ -18,11 +18,24 @@ static uint32 local_ip = MAKE_IP_ADDR(10, 0, 2, 15);
 static uint8 host_mac[ETHADDR_LEN] = { 0x52, 0x55, 0x0a, 0x00, 0x02, 0x02 };
 
 static struct spinlock netlock;
+//MODDED
+struct sock{
+  struct spinlock lk;
+  int used;
+  uint16 port;
+  char* rxq[MAXPKT];
+  int head;
+  int tail;
+}sockets [NSOCK];
 
 void
 netinit(void)
 {
   initlock(&netlock, "netlock");
+  for(int i = 0; i < NSOCK; i++){
+    initlock(&sockets[i].lk, "sock");
+    sockets[i].used = 0;
+  }
 }
 
 
@@ -34,9 +47,20 @@ netinit(void)
 uint64
 sys_bind(void)
 {
-  //
-  // Your code here.
-  //
+  int port;
+  argint(0,&port);
+  acquire(&netlock);
+  for(int i = 0; i < NSOCK; i++){
+    if(sockets[i].used == 0){
+      sockets[i].used = 1;
+      sockets[i].port = port;
+      sockets[i].head = 0;
+      sockets[i].tail = 0;
+      release(&netlock);
+      return 0;
+    }
+  }
+  release(&netlock);
 
   return -1;
 }
@@ -77,7 +101,57 @@ sys_recv(void)
   //
   // Your code here.
   //
-  return -1;
+  int dport;
+  argint(0, &dport);
+  uint64 srcaddr, sportaddr, bufaddr;
+  argaddr(1, &srcaddr);
+  argaddr(2, &sportaddr);
+  argaddr(3, &bufaddr);
+  int maxlen;
+  argint(4, &maxlen);
+  
+  acquire(&netlock);
+  struct sock *s = 0;
+  for(int i = 0; i < NSOCK; i++)
+    if(sockets[i].used && sockets[i].port == dport){
+      s = &sockets[i]; break;
+    }
+  release(&netlock);
+  if(!s) return -1;
+  acquire(&s->lk);
+  //if no data available, sleep for data
+  while(s->head == s->tail){
+    //we should always be careful to deal with a sleeping "dead" proc
+    if(myproc()->killed){
+      release(&s->lk); return -1;
+    }
+    sleep(&s->rxq, &s->lk);
+  }
+  //get the buf and let ptr go
+  char* buf = s->rxq[s->head];
+  s->head = (s->head + 1) % MAXPKT;
+  release(&s->lk);
+
+  struct eth* eth = (struct eth*)buf;
+  struct ip* ip = (struct ip*)(eth + 1);
+  struct udp* udp = (struct udp*)(ip + 1);
+  uint32 src = ntohl(ip->ip_src);
+  uint16 sport = ntohs(udp->sport);
+  int reallen = ntohs(udp->ulen) - sizeof(struct udp);
+
+  struct proc *p = myproc();
+  if(copyout(p->pagetable, srcaddr, (char *)&src, sizeof(src)) < 0 || copyout(p->pagetable, sportaddr, (char *)&sport, sizeof(sport)) < 0){
+    kfree(buf); return -1;
+  }
+
+  int copylen = reallen > maxlen ? maxlen : reallen;
+  char *payload = (char *)(udp + 1);
+  
+  if(copyout(p->pagetable, bufaddr, payload, copylen) < 0){
+    kfree(buf); return -1;
+  }
+
+  kfree(buf); return copylen;
 }
 
 // This code is lifted from FreeBSD's ping.c, and is copyright by the Regents
@@ -174,7 +248,10 @@ sys_send(void)
     return -1;
   }
 
-  e1000_transmit(buf, total);
+  if(e1000_transmit(buf, total) < 0) {
+    kfree(buf);
+    return 0;
+  }
 
   return 0;
 }
@@ -192,6 +269,50 @@ ip_rx(char *buf, int len)
   // Your code here.
   //
   
+  //if we start with 0x1000, it looks like
+  //0x1000: ethhead 14
+  //0x100E: iphead  20
+  //0x1022: udphead 8
+  //0x102A: realdata
+  //the higher lvl func net_rx has checked the eth head
+  //and sent it here so no need to read eth again
+  struct eth* eth = (struct eth*)buf;
+  struct ip* ip = (struct ip*)(eth + 1);
+  //check if it is actually a udp
+  if(ip->ip_p != IPPROTO_UDP){
+    kfree(buf);
+    return;
+  }
+  struct udp* udp = (struct udp*)(ip + 1);
+  //here we use Net To Host Short macro
+  //in net.h to change big endian to little endian
+  uint16 dport = ntohs(udp->dport);
+  acquire(&netlock);
+  struct sock* s = 0;
+  for(int i = 0; i < NSOCK; i++)
+    if(sockets[i].used && sockets[i].port == dport){
+      s = &sockets[i]; break;
+    }
+  release(&netlock);
+  //if cant find just throw it away
+  if(!s) {kfree(buf); return;}
+
+  acquire(&s->lk);
+  int nxttail = (s->tail + 1) % MAXPKT;
+  if(nxttail == s->head){ //full
+    release(&s->lk);
+    kfree(buf); return;
+  }
+  //we use a brand new buf pointer to overwrite it
+  //so in sys_recv, if we hope to read a buf
+  //we just copy its addr without concerning it will be kfreed here
+  //if we are sure that we'll put the received data into the rx queue, 
+  //we yield the power of kfree to sys_recv
+  s->rxq[s->tail] = buf;
+  s->tail = nxttail;
+  //let the process to read
+  wakeup(&s->rxq);
+  release(&s->lk);
 }
 
 //

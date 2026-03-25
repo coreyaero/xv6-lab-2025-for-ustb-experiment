@@ -13,6 +13,14 @@ static struct tx_desc tx_ring[TX_RING_SIZE] __attribute__((aligned(16)));
 #define RX_RING_SIZE 16
 static struct rx_desc rx_ring[RX_RING_SIZE] __attribute__((aligned(16)));
 
+//MODDED
+//system sends a bufptr, but the NIC speed is lower than cpu
+//(that is also why we need fifo)
+//so the bufptr should be stored, whn the FIFO gets back
+//we then free it safely
+//that is why we need such a struct
+static char* tx_bufs[TX_RING_SIZE];
+
 // remember where the e1000's registers live.
 static volatile uint32 *regs;
 
@@ -104,7 +112,28 @@ e1000_transmit(char *buf, int len)
   // return -1 on failure (e.g., there is no descriptor available)
   // so that the caller knows to free buf.
   //
-
+  acquire(&e1000_lock);
+  //NIC reg is 32bit
+  uint32 tail = regs[E1000_TDT];
+  //DD is to check if NIC has used up the data
+  if((tx_ring[tail].status & E1000_TXD_STAT_DD) == 0){
+    release(&e1000_lock);
+    return -1;
+  }
+  if(tx_bufs[tail]) kfree(tx_bufs[tail]);
+  tx_ring[tail].addr = (uint64)buf;
+  tx_ring[tail].length = len;
+  //EOP means we only send one packet at a time
+  //RS means enable the DD mode so we can later check it
+  tx_ring[tail].cmd = E1000_TXD_CMD_EOP | E1000_TXD_CMD_RS;
+  tx_bufs[tail] = buf;
+  tx_ring[tail].status = 0;
+  //i added this because it sometimes cannot pass!!!!!!!!!!!!
+  //finding this fault costs me a looooong time
+  __sync_synchronize();
+  //once we move the tail, the NIC automatically recognize the change and start workin g
+  regs[E1000_TDT] = (tail + 1) % TX_RING_SIZE;
+  release(&e1000_lock);
   
   return 0;
 }
@@ -119,6 +148,41 @@ e1000_recv(void)
   // Create and deliver a buf for each packet (using net_rx()).
   //
 
+  //firstly we should understand that
+  //RDT is the last available place for the NIC to use.
+  //initially, RDH is 0, RDT is 15, means 0-15 is available to use
+  //then NIC sends a packet, move RDH to 1, 2, 3...
+  //our CPU reads it, then this space is free to write new packets
+  //so the RDT change to 2(if it only read to 2), means that 
+  //4 - 15 - 0 - 2 is available to use (3 is not)
+  acquire(&e1000_lock);
+  uint32 idx = (regs[E1000_RDT] + 1) % RX_RING_SIZE;
+  while(rx_ring[idx].status & E1000_RXD_STAT_DD){
+    //Unlike transmit func, here we should do a lot of work to kalloc
+    //because nex_rx received, and consumed the buf
+    //it just kfree but not return, and we should dynamically
+    //alloc new bufs to fulfill the FIFO
+    //in init you can see it kallocs the default 16 mems
+    char* buf = (char*) rx_ring[idx].addr;
+    int len = rx_ring[idx].length;
+    //we give FIFO a new
+    char* buf2 = kalloc();
+    if(!buf2) panic("out of mem");
+    rx_ring[idx].addr = (uint64)buf2;
+    rx_ring[idx].status = 0;
+    __sync_synchronize();
+    regs[E1000_RDT] = idx;
+    //the old buf's fate is in net_rx's hand
+    //but wait, if the net_rx need to send a message
+    //it will go to transmit path then try to get the lock
+    //so we should release the lock while processing
+    //anyway, we have just settled down the new buf
+    release(&e1000_lock);
+    net_rx(buf,len);
+    acquire(&e1000_lock);
+    idx = (idx + 1) % RX_RING_SIZE;
+  }
+  release(&e1000_lock);
 }
 
 void
