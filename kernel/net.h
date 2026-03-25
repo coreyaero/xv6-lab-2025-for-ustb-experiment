@@ -129,5 +129,5 @@ struct dns_data {
 
 //MODDED
 #define NSOCK 10
-#define MAXPKT 17
+#define MAXPKT 16
 
