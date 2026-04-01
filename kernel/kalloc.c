@@ -87,6 +87,7 @@ kalloc(void)
   if(!r){
     for(int i = 0; i < NCPU; i++) {
       if(i == id) continue;
+      if(kmem[i].freelist == 0) continue;
       acquire(&kmem[i].lock);
       r = kmem[i].freelist;
       if(r) {
