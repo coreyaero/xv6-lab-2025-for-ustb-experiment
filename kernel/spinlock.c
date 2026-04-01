@@ -124,29 +124,93 @@ release(struct spinlock *lk)
 static void
 read_acquire_inner(struct rwspinlock *rwlk)
 {
+  //MODDED
   // Replace this with your implementation.
-  acquire(&rwlk->l);
+  //well, we have to use such ugly codes for atomic operations
+  //__atomic_load_n ensures a full word read
+  //and forces cpu to read from mem or cache(not reg)
+  //__ATOMIC_SEQ_CST disables OoO
+  //that is because, for writers, we can use simple amoswap to
+  //simulate a yield on class
+  //but we have tons of readers and we need to remember the count of readers, not just bool 1 or 0
+  //that logic cannot be copied to here
+  while(1){
+    //pre-check if a writer is writing
+    //or writer is waiting outside (we should let them get in first to avoid starve)
+    //just spin
+    if(__atomic_load_n(&rwlk->wcnt, __ATOMIC_SEQ_CST) || __atomic_load_n(&rwlk->iswriting, __ATOMIC_SEQ_CST)) continue;
+    //rcnt++
+    __atomic_fetch_add(&rwlk->rcnt, 1, __ATOMIC_SEQ_CST);
+    //check again if a writer cut in line
+    if(__atomic_load_n(&rwlk->wcnt, __ATOMIC_SEQ_CST) || __atomic_load_n(&rwlk->iswriting, __ATOMIC_SEQ_CST))
+      //rcnt--
+      __atomic_fetch_sub(&rwlk->rcnt, 1, __ATOMIC_SEQ_CST);
+    else break; //go
+  }
 }
 
 static void
 read_release_inner(struct rwspinlock *rwlk)
 {
+  //MODDED
   // Replace this with your implementation.
-  release(&rwlk->l);
+
+  //rcnt--
+  __atomic_fetch_sub(&rwlk->rcnt, 1, __ATOMIC_SEQ_CST);
 }
 
 static void
 write_acquire_inner(struct rwspinlock *rwlk)
 {
+  //MODDED
   // Replace this with your implementation.
-  acquire(&rwlk->l);
+  //add a waiting writer to stall readers
+  __atomic_fetch_add(&rwlk->wcnt, 1, __ATOMIC_SEQ_CST);
+  while(1){
+    //wait for other writers
+    while (__atomic_load_n(&rwlk->iswriting, __ATOMIC_SEQ_CST));
+    //multiple cpus may try to catch one lock
+    //although we checked that iswriting == 0
+    //if my cpu is slower, outher cpu might have changed the iswriting
+    //and our iswriting is old
+    //so we use the following instruction
+    //compare_exchange: (&target, &expect, newval, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+    //if the target val is equal to expect val, we change the target to newval
+    //else change the expect to target
+    //and whatever happens, we use __ATOMIC_SEQ_CST mode.
+    //0 is "weak" or not
+    //in riscv we do not have a real atom inst to do things above
+    //we use 2 insts: Load-Reserved and Store-Conditional
+    //LR means we read from mem and get it into my cpu's reg, but we leave a mark on that mem
+    //if other CPUs writes that mem, or we get into a trap, the mark will be disabled automatically
+    //and the SC cannot check the mark, inst will go error
+    //if we use a weak mode, 
+    //if mark brokes because of my OWN cpu's trap, it just fail, but nobody changed the mem
+    //we use 0 means the compiler helps you generate a loop
+    //if it fails, it loops back to inst LR if it compares that mem is actually expect
+    //until we successfully changed the val.
+    int iswriting = 0; 
+    if(__atomic_compare_exchange_n(&rwlk->iswriting, &iswriting, 1, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)){
+      //wait for readers to leave
+      while(__atomic_load_n(&rwlk->rcnt, __ATOMIC_SEQ_CST));
+      //wcnt--
+      __atomic_fetch_sub(&rwlk->wcnt, 1, __ATOMIC_SEQ_CST);
+      //go
+      break;
+    }
+    //if we successfully get into that if, we are SURE that we catched the lock
+    //otherwise we go back to begin of the while for a next catch
+  }
 }
 
 static void
 write_release_inner(struct rwspinlock *rwlk)
 {
+  //MODDED
   // Replace this with your implementation.
-  release(&rwlk->l);
+
+  //it can only be zero
+  __atomic_store_n(&rwlk->iswriting, 0, __ATOMIC_SEQ_CST);
 }
 
 void
@@ -180,8 +244,12 @@ write_release(struct rwspinlock *rwlk)
 void
 initrwlock(struct rwspinlock *rwlk)
 {
+  //MODDED
   // Replace this with your implementation.
-  initlock(&rwlk->l, "rwlk");
+  rwlk->name = "rwlock";
+  rwlk->rcnt = 0;
+  rwlk->wcnt = 0;
+  rwlk->iswriting = 0;
 }
 
 // Test rwspinlock implementation.
