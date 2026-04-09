@@ -439,6 +439,51 @@ bmap(struct inode *ip, uint bn)
     brelse(bp);
     return addr;
   }
+  //MODDED
+  bn -= NINDIRECT;
+  //every time we minus bn
+  //thus it can fall into the NINDIRECT and NDOUBLYINDIRECT's space
+  if(bn < NDOUBLYINDIRECT){
+    //if inode doesnt have a doublyindirect entry, give it a block
+    //balloc calls bzero while allocing a new block, and bzero calls log_write
+    //so we do not need to explicitly use a log_write
+    //but after we get deeper inside, we need to alloc a real block to inner data
+    //that is why we use logwrite
+    if((addr = ip->addrs[NDIRECT+1]) == 0){
+      addr = balloc(ip->dev);
+      if(addr == 0) return 0;
+      ip->addrs[NDIRECT+1] = addr;
+    }
+    //read the entry
+    bp = bread(ip->dev, addr);
+    a = (uint*)bp->data;
+    //read the entry 1, 256 * 256 = 65536
+    if((addr = a[bn / NINDIRECT]) == 0){
+      
+      addr = balloc(ip->dev);
+      if(addr == 0){
+        brelse(bp);
+        return 0; //no need to go deeper
+      }
+      a[bn / NINDIRECT] = addr;
+      log_write(bp);
+    }
+    brelse(bp);
+    //read the entry 2
+    bp = bread(ip->dev, addr);
+    a = (uint*)bp->data;
+    if((addr = a[bn % NINDIRECT]) == 0){
+      a[bn % NINDIRECT] = 
+      addr = balloc(ip->dev);
+      if(addr){
+        a[bn % NINDIRECT] = addr;
+        log_write(bp);
+      }
+    }
+    brelse(bp);
+
+    return addr;
+  }
 
   panic("bmap: out of range");
 }
@@ -469,6 +514,32 @@ itrunc(struct inode *ip)
     brelse(bp);
     bfree(ip->dev, ip->addrs[NDIRECT]);
     ip->addrs[NDIRECT] = 0;
+  }
+
+  //MODDED
+  if(ip->addrs[NDIRECT+1]){
+    bp = bread(ip->dev, ip->addrs[NDIRECT+1]);
+    a = (uint*)bp->data;
+    
+    for(j = 0; j < NINDIRECT; j++){
+      if(a[j]){
+        // 读出每一级间接块
+        struct buf *bp2 = bread(ip->dev, a[j]);
+        uint *a2 = (uint*)bp2->data;
+        // 清理里面的所有数据块
+        for(int k = 0; k < NINDIRECT; k++){
+          if(a2[k])
+            bfree(ip->dev, a2[k]);
+        }
+        brelse(bp2);
+        // 清理这一级间接块本身
+        bfree(ip->dev, a[j]);
+      }
+    }
+    brelse(bp);
+    // 清理二级间接块本身
+    bfree(ip->dev, ip->addrs[NDIRECT+1]);
+    ip->addrs[NDIRECT+1] = 0;
   }
 
   ip->size = 0;
