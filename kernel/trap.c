@@ -3,8 +3,14 @@
 #include "memlayout.h"
 #include "riscv.h"
 #include "spinlock.h"
+//MODDED
+#include "sleeplock.h"
 #include "proc.h"
 #include "defs.h"
+//MODDED
+#include "fcntl.h"
+#include "fs.h"
+#include "file.h"
 
 struct spinlock tickslock;
 uint ticks;
@@ -68,10 +74,54 @@ usertrap(void)
     syscall();
   } else if((which_dev = devintr()) != 0){
     // ok
-  } else if((r_scause() == 15 || r_scause() == 13) &&
-            vmfault(p->pagetable, r_stval(), (r_scause() == 13)? 1 : 0) != 0) {
-    // page fault on lazily-allocated page
-  } else {
+  } 
+  else if (r_scause() == 13 || r_scause() == 15){
+    uint64 va = r_stval();
+    struct vma *v = 0;
+    for(int i = 0; i < 16; i++) {
+      if(p->vmas[i].valid && va >= p->vmas[i].addr && va < p->vmas[i].addr + p->vmas[i].length) {
+        v = &p->vmas[i]; break;
+      }
+    }
+    if(v){
+      if(r_scause() == 15 && (v->prot & PROT_WRITE) == 0) setkilled(p);
+      else if (r_scause() == 13 && (v->prot & PROT_READ) == 0) setkilled(p);
+      else{
+        intr_on(); //like syscall
+        void* pa = kalloc();
+        if(!pa) setkilled(p);
+        else{
+          memset(pa, 0, PGSIZE);
+          va = PGROUNDDOWN(va);
+          //from where to read
+          int offs = v->offset + (va - v->addr);
+          //just a page
+          int len = v->length - (va - v->addr);
+          if(len > PGSIZE) len = PGSIZE;
+
+          ilock(v->f->ip);
+          readi(v->f->ip, 0, (uint64)pa, offs, len);
+          iunlock(v->f->ip);
+          int flags = PTE_U;
+          if(v->prot & PROT_READ)  flags |= PTE_R;
+          if(v->prot & PROT_WRITE) flags |= PTE_W;
+          if(v->prot & PROT_EXEC)  flags |= PTE_X;
+          if(mappages(p->pagetable, va, PGSIZE, (uint64)pa, flags) != 0) {
+            kfree(pa);
+            setkilled(p);
+          }
+        }
+      }
+    }
+    else{
+      if(vmfault(p->pagetable, va, (r_scause() == 13)? 1 : 0) == 0) {
+        printf("usertrap(): unexpected scause 0x%lx pid=%d\n", r_scause(), p->pid);
+        printf("            sepc=0x%lx stval=0x%lx\n", r_sepc(), r_stval());
+        setkilled(p);
+      }
+    }
+  }
+  else {
     printf("usertrap(): unexpected scause 0x%lx pid=%d\n", r_scause(), p->pid);
     printf("            sepc=0x%lx stval=0x%lx\n", r_sepc(), r_stval());
     setkilled(p);

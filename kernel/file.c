@@ -178,3 +178,37 @@ filewrite(struct file *f, uint64 addr, int n)
   return ret;
 }
 
+//MODDED
+int
+filewrite2(struct file *f, uint64 addr, int offset, int n)
+{
+  //this is for dealing with unmap-truncate problem
+
+  int max = ((MAXOPBLOCKS-1-1-2) / 2) * BSIZE;
+  int cur = 0;
+  while(cur < n){
+    int wcnt_e = n - cur; //expected
+    if(wcnt_e > max) wcnt_e = max;
+
+    begin_op();
+    ilock(f->ip);
+
+    uint maxsz = f->ip->size;
+    if(offset + cur >= maxsz) {
+      iunlock(f->ip);
+      end_op();
+      break;
+    }
+
+    if(offset + cur + wcnt_e > maxsz) wcnt_e = maxsz - offset - cur;
+
+    int wcnt_a = writei(f->ip, 1, addr + cur, offset + cur, wcnt_e); //actual
+    iunlock(f->ip);
+    end_op();
+
+    if(wcnt_a != wcnt_e || wcnt_a == 0) break;
+    cur += wcnt_a;
+  }
+  
+  return cur;
+}

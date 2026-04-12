@@ -1,3 +1,17 @@
+//MODDED
+struct file;
+
+//MODDDED
+struct vma {
+  int valid;
+  uint64 addr;
+  int length;
+  int prot;
+  int flags;
+  struct file *f;
+  int offset; //remember, this doesnt means the pointer, it means if you just mapped part of the file, where didit begin
+};
+
 // Saved registers for kernel context switches.
 struct context {
   uint64 ra;
@@ -104,4 +118,7 @@ struct proc {
   struct file *ofile[NOFILE];  // Open files
   struct inode *cwd;           // Current directory
   char name[16];               // Process name (debugging)
+
+  //MODDED
+  struct vma vmas[16];
 };

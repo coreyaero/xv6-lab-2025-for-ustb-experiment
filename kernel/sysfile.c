@@ -15,6 +15,7 @@
 #include "sleeplock.h"
 #include "file.h"
 #include "fcntl.h"
+#include "memlayout.h"
 
 // Fetch the nth word-sized system call argument as a file descriptor
 // and return both the descriptor and the corresponding struct file.
@@ -500,6 +501,110 @@ sys_pipe(void)
     fileclose(rf);
     fileclose(wf);
     return -1;
+  }
+  return 0;
+}
+
+//MODDED
+uint64
+sys_mmap(void)
+{
+  uint64 addr;
+  int length, prot, flags, fd, offset;
+  struct file *f;
+  struct proc *p = myproc();
+
+  argaddr(0, &addr);
+  argint(1, &length);
+  argint(2, &prot);
+  argint(3, &flags);
+  argint(4, &fd);
+  argint(5, &offset);
+
+  if(offset % PGSIZE != 0) return -1;
+
+  if(fd < 0 || fd >= NOFILE || (f = p->ofile[fd]) == 0)
+    return -1;
+
+  //if not share, you can do whatever you want to the file
+  //but if share, your edit will change the file itself, so check 
+  //if the file is writable
+  if((flags & MAP_SHARED) && (prot & PROT_WRITE) && f->writable == 0)
+    return -1;
+  //alloc a vma
+  struct vma *v = 0;
+  for(int i = 0; i < 16; i++){
+    if(p->vmas[i].valid == 0){
+      v = &p->vmas[i]; break;
+    }
+  }
+  if(v == 0) return -1;
+  //actually we skip the "addr" variable given by user
+  addr = TRAPFRAME;
+  //this simulates a "heap"
+  //it grows from TRAPFRAME down
+  for(int i = 0; i < 16; i++) if(p->vmas[i].valid && p->vmas[i].addr < addr) addr = p->vmas[i].addr;
+  addr -= PGROUNDUP(length);
+
+  v->valid = 1;
+  v->addr = addr;
+  v->length = length;
+  v->prot = prot;
+  v->flags = flags;
+  v->f = f;
+  v->offset = offset;
+
+  filedup(v->f);
+  return addr;
+}
+
+uint64
+sys_munmap(void)
+{
+  uint64 addr;
+  int length;
+  struct proc *p = myproc();
+
+  argaddr(0, &addr);
+  argint(1, &length);
+
+  struct vma *v = 0;
+  for(int i = 0; i < 16; i++){
+    if(p->vmas[i].valid && addr >= p->vmas[i].addr && addr < p->vmas[i].addr + p->vmas[i].length){
+      v = &p->vmas[i]; break;
+    }
+  }
+  if(v == 0) return -1;
+  //mit doesnt require us to break one vma to two....
+  if(addr != v->addr && addr + length != v->addr + v->length) return -1; 
+  
+
+  //for shared, we should write the edited file
+  if(v->flags & MAP_SHARED) {
+    for(uint64 a = addr; a < addr + length; a += PGSIZE) {
+      //if mapped
+      if(walkaddr(p->pagetable, a)) {
+        //in mmap, we're sure that v->offs is page aligned
+        int offset = v->offset + (a - v->addr);
+        int wlen = PGSIZE;
+        if(a + PGSIZE > v->addr + v->length) 
+          wlen = v->addr + v->length - a;
+        filewrite2(v->f, a, offset, wlen);
+      }
+    }
+  }
+  uint64 unmaplen = PGROUNDUP(length);
+  uvmunmap(p->pagetable, addr, unmaplen / PGSIZE, 1);
+  
+  if(addr == v->addr) {
+    v->addr += length;
+    v->length -= length;
+    v->offset += length;
+  } else v->length -= length;
+  //clean up the vma
+  if(v->length <= 0) {
+    fileclose(v->f);
+    v->valid = 0;
   }
   return 0;
 }

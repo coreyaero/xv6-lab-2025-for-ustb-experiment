@@ -3,8 +3,14 @@
 #include "memlayout.h"
 #include "riscv.h"
 #include "spinlock.h"
+//MODDED
+#include "sleeplock.h"
 #include "proc.h"
 #include "defs.h"
+//MODDED
+#include "fs.h"
+#include "file.h"
+#include "fcntl.h"
 
 struct cpu cpus[NCPU];
 
@@ -169,6 +175,11 @@ freeproc(struct proc *p)
   p->killed = 0;
   p->xstate = 0;
   p->state = UNUSED;
+
+  //MODDED
+  for(int i = 0; i < 16; i++) {
+    p->vmas[i].valid = 0;
+  }
 }
 
 // Create a user page table for a given process, with no user memory,
@@ -285,6 +296,14 @@ kfork(void)
       np->ofile[i] = filedup(p->ofile[i]);
   np->cwd = idup(p->cwd);
 
+  //MODDED
+  for(i = 0; i < 16; i++) {
+    if(p->vmas[i].valid) {
+      np->vmas[i] = p->vmas[i];
+      filedup(p->vmas[i].f); 
+    }
+  }
+
   safestrcpy(np->name, p->name, sizeof(p->name));
 
   pid = np->pid;
@@ -327,6 +346,28 @@ kexit(int status)
 
   if(p == initproc)
     panic("init exiting");
+  
+  //MODDED
+  for(int i = 0; i < 16; i++) {
+    if(p->vmas[i].valid) {
+      struct vma *v = &p->vmas[i];
+      if(v->flags & MAP_SHARED) {
+        for(uint64 a = v->addr; a < v->addr + v->length; a += PGSIZE) {
+          if(walkaddr(p->pagetable, a) != 0) {
+            int offset = v->offset + (a - v->addr);
+            int write_len = PGSIZE;
+            if(a + PGSIZE > v->addr + v->length) 
+              write_len = v->addr + v->length - a;
+            filewrite2(v->f, a, offset, write_len);
+          }
+        }
+      }
+      
+      uvmunmap(p->pagetable, v->addr, PGROUNDUP(v->length) / PGSIZE, 1);
+      fileclose(v->f);
+      v->valid = 0;
+    }
+  }
 
   // Close all open files.
   for(int fd = 0; fd < NOFILE; fd++){
